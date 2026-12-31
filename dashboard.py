@@ -1,5 +1,5 @@
 import os
-os.environ["GEMINI_API_KEY"] = "AIzaSyD-HxY7m6h3j2VvrdjToJtB9fbY5ETw77g"
+from html import escape
 import streamlit as st
 import pandas as pd
 import time
@@ -345,6 +345,7 @@ def category_badge(cat: str) -> str:
     return f'<span class="badge {cls}">{cat}</span>'
 
 def render_card(r: dict):
+    r = {key: escape(value) if isinstance(value, str) else value for key, value in r.items()}
     sev_cls  = severity_class(r["severity"])
     color    = conf_color(r["confidence"])
     verify   = '&nbsp;<span class="badge badge-verify">⚠️ VERIFY THIS</span>' if r["verify"] else ""
@@ -417,7 +418,13 @@ with col_btn:
 # Analysis trigger
 # ─────────────────────────────────────────────
 if analyze_clicked:
-    if not github_url.strip():
+    try:
+        server_key = st.secrets.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
+    except FileNotFoundError:
+        server_key = os.getenv("GEMINI_API_KEY")
+    if not isinstance(server_key, str) or not server_key.strip():
+        st.warning("Live review is unavailable. The server needs a Gemini API key.")
+    elif not github_url.strip():
         st.warning("Please enter a GitHub repository URL.")
     else:
         with st.spinner("Cloning repository…"):
@@ -433,7 +440,11 @@ if analyze_clicked:
 
             with st.spinner("Reviewing with Gemini"):
                 from reviewer import review_code
-                results = review_code(parsed)
+                try:
+                    results = review_code(parsed, api_key=server_key)
+                except Exception:
+                    st.error("Review unavailable. Check the server configuration and try again.")
+                    st.stop()
                 results["files_analyzed"] = ingestion_output["total_files"]
 
             st.session_state.results = results
@@ -445,12 +456,17 @@ if analyze_clicked:
 if st.session_state.results:
     data = st.session_state.results
     reviews_all = data["reviews"]
+    if data.get("skipped"):
+        st.warning(f"{data['skipped']} function(s) could not be reviewed. They are excluded from findings and CSV.")
+    if data.get("clean"):
+        st.info(f"{data['clean']} function(s) returned no significant findings.")
+    if not reviews_all:
+        if not data.get("skipped") and not data.get("clean"):
+            st.info("No functions were available for review.")
+        st.stop()
 
     # ── Sidebar filters ──────────────────────
     with st.sidebar:
-            api_key = st.text_input("Gemini API Key", type="password")
-            if api_key:
-                os.environ["GEMINI_API_KEY"] = api_key
             st.markdown("### 🎛 Filters")
 
             all_cats = sorted(set(r["category"] for r in reviews_all))
@@ -463,7 +479,7 @@ if st.session_state.results:
             only_verify = st.checkbox("Show only ⚠️ Verify items", value=False)
     
             st.markdown("---")
-            st.markdown(f"<div style='font-size:0.72rem; color:#6b7a99;'>Repo<br><span style='color:#7b9cff; word-break:break-all;'>{st.session_state.repo_analyzed}</span></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='font-size:0.72rem; color:#6b7a99;'>Repo<br><span style='color:#7b9cff; word-break:break-all;'>{escape(st.session_state.repo_analyzed)}</span></div>", unsafe_allow_html=True)
 
     # ── Apply filters ────────────────────────
     reviews = [
