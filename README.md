@@ -1,6 +1,5 @@
 # 🔍 AI Code Review Agent
 
-> Autonomous · AST-Powered · Confidence-Rated
 
 ## 📸 Screenshots
 
@@ -99,18 +98,25 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 4. Get a free Gemini API key
-- Go to [https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)
-- Create a new API key (free, no credit card needed)
+### 4. Configure the server
 
-### 5. Run the app
-```bash
-streamlit run dashboard.py
-```
+Set GEMINI_API_KEY in the host environment or as a top-level Streamlit secret.
+On Windows, place the top-level setting in %USERPROFILE%/.streamlit/secrets.toml outside the repository and restart Streamlit.
+Use the hosting service's private Secrets settings. Never paste credentials into
+the dashboard, repository, screenshots or logs. Rotate previously exposed
+credentials at the provider before deployment. Removing source files does not
+invalidate credentials or remove earlier commits.
 
-### 6. Enter your Gemini API key in the sidebar and paste any public GitHub URL
+Set GEMINI_MODEL to override the default model. Limit access to trusted users
+before enabling a shared server key. Review sends code to Gemini, so only submit
+public repositories you have permission to share.
 
----
+### 5. Run locally
+
+    python -m unittest
+    streamlit run dashboard.py
+
+Failed or invalid reviews are counted separately and excluded from the CSV.
 
 ## 📦 Tech Stack
 
@@ -118,17 +124,12 @@ streamlit run dashboard.py
 |-----------|-----------|
 | Ingestion | GitPython |
 | Parsing | Python `ast` module + Regex |
-| LLM Review | Google Gemini 2.5 Flash |
+| LLM Review | Google Gemini |
 | Orchestration | Python (custom pipeline) |
 | Dashboard | Streamlit |
 | Deployment | Streamlit Cloud |
-| LLM Review | Google Gemini 2.5 Flash (free tier) |
+| LLM Review | Google Gemini |
 
-> **Note on LLM choice:** The assignment specifies OpenAI GPT-4o-mini or Claude Sonnet.
-> Google Gemini 2.5 Flash was used as a free and equivalent alternative, as it produces
-> the same structured JSON output and supports the same prompt engineering techniques.
-> The pipeline is model-agnostic and can be switched to Claude or GPT-4o by changing
-> the `MODEL` constant and API client in `reviewer.py`.
 ---
 
 ## ⚠️ Known Limitations
@@ -136,9 +137,7 @@ streamlit run dashboard.py
 - Only supports `.py` and `.js` files (no Go, Rust, Java etc.)
 - JavaScript parser is regex-based, not a full AST (may miss edge cases)
 - Private GitHub repositories are not supported
-- Free Gemini API tier has rate limits (15 requests/minute)
 - Large repositories with many functions may take 1–2 minutes to analyze
-- API key must be entered each session (not stored for security)
 
 ---
 

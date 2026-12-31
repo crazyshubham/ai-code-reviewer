@@ -7,16 +7,11 @@ import logging
 import re
 import time
 from typing import Any
-from google import genai
-import streamlit as st
-if hasattr(st, 'secrets') and "GEMINI_API_KEY" in st.secrets:
-    os.environ["GEMINI_API_KEY"] = st.secrets["GEMINI_API_KEY"]
-
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
 
-MODEL = "gemini-2.5-flash"
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 RETRY_ATTEMPTS = 3
 RETRY_BASE_DELAY = 2.0
 LOW_CONFIDENCE_THRESHOLD = 50
@@ -82,8 +77,7 @@ def _build_user_prompt(
 # LLM call
 # ---------------------------------------------------------------------------
 
-def _call_claude(user_prompt: str, client) -> str:
-    last_exc = None
+def _call_gemini(user_prompt: str, client) -> str:
     full_prompt = _SYSTEM_PROMPT + "\n\n" + user_prompt
 
     for attempt in range(1, RETRY_ATTEMPTS + 1):
@@ -92,14 +86,14 @@ def _call_claude(user_prompt: str, client) -> str:
                 model=MODEL,
                 contents=full_prompt
             )
-            return response.text
-        except Exception as exc:
+            return response.text or ""
+        except Exception:
             wait = RETRY_BASE_DELAY ** attempt
-            logger.warning("Gemini error attempt %d/%d: %s", attempt, RETRY_ATTEMPTS, exc)
-            last_exc = exc
-            time.sleep(wait)
+            logger.warning("Gemini error attempt %d/%d", attempt, RETRY_ATTEMPTS)
+            if attempt < RETRY_ATTEMPTS:
+                time.sleep(wait)
 
-    raise RuntimeError(f"Gemini API failed after {RETRY_ATTEMPTS} attempts.") from last_exc
+    raise RuntimeError(f"Gemini API failed after {RETRY_ATTEMPTS} attempts.") from None
 
 
 # ---------------------------------------------------------------------------
@@ -111,13 +105,16 @@ def _parse_llm_response(raw: str) -> dict[str, Any] | None:
 
     match = re.search(r"\{.*\}", cleaned, re.DOTALL)
     if not match:
-        logger.error("No JSON object found in LLM response: %.200s", raw)
+        logger.error("No JSON object in review response")
         return None
 
     try:
         data = json.loads(match.group())
-    except json.JSONDecodeError as exc:
-        logger.error("JSON decode error: %s | raw: %.200s", exc, raw)
+    except json.JSONDecodeError:
+        logger.error("Invalid review JSON")
+        return None
+
+    if not isinstance(data.get("comment"), str) or not data["comment"].strip():
         return None
 
     category = str(data.get("category", "style")).lower()
@@ -143,38 +140,19 @@ def _parse_llm_response(raw: str) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
-# Fallback comment (on API failure)
-# ---------------------------------------------------------------------------
-
-def _error_comment(
-    file_path: str,
-    function_name: str,
-    line_start: int,
-    error_msg: str,
-) -> dict[str, Any]:
-    return {
-        "file":       file_path,
-        "function":   function_name,
-        "category":   "style",
-        "severity":   "low",
-        "comment":    f"Review skipped due to API error: {error_msg[:120]}",
-        "suggestion": "Retry with a valid API key and stable connection.",
-        "confidence": 0,
-        "verify":     True,
-        "line":       line_start,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
-def review_code(parsed_output: dict[str, Any]) -> dict[str, Any]:
-    api_key = os.environ.get("GEMINI_API_KEY")
+def review_code(parsed_output: dict[str, Any], *, api_key: str | None = None) -> dict[str, Any]:
+    api_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     if not api_key:
         raise KeyError("GEMINI_API_KEY environment variable is not set.")
 
-    client = genai.Client(api_key=api_key)
+    from google import genai
+    with genai.Client(api_key=api_key) as client:
+        return _review(parsed_output, client)
+
+
+def _review(parsed_output, client):
+    skipped = 0
+    clean = 0
 
     parsed_files: list[dict] | None = parsed_output.get("parsed_files")
     if parsed_files is None:
@@ -210,18 +188,18 @@ def review_code(parsed_output: dict[str, Any]) -> dict[str, Any]:
             )
 
             try:
-                raw_response = _call_claude(user_prompt, client)
-            except RuntimeError as exc:
-                logger.error("Skipping %s:%s — %s", file_path, func_name, exc)
-                reviews.append(_error_comment(file_path, func_name, line_start, str(exc)))
+                raw_response = _call_gemini(user_prompt, client)
+            except RuntimeError:
+                skipped += 1
                 continue
 
             parsed_comment = _parse_llm_response(raw_response)
             if parsed_comment is None:
-                reviews.append(_error_comment(
-                    file_path, func_name, line_start,
-                    "Malformed LLM response; could not parse JSON.",
-                ))
+                skipped += 1
+                continue
+
+            if parsed_comment["comment"].strip().lower().rstrip(".") == "no significant issues found":
+                clean += 1
                 continue
 
             reviews.append({
@@ -241,6 +219,8 @@ def review_code(parsed_output: dict[str, Any]) -> dict[str, Any]:
     low_confidence_count = sum(1 for r in reviews if r["verify"])
 
     return {
+        "skipped": skipped,
+        "clean": clean,
         "reviews":              reviews,
         "total_issues":         total_issues,
         "high_severity":        high_severity,
